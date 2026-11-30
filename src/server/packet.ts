@@ -4,7 +4,7 @@
 import { FIRM_NAME, type Gathered } from './comms.ts';
 import { Flow, type Col, type RGB, decodePng, hex, textWidth, wrap } from './pdf.ts';
 import { measureActual, measureTarget } from '../engine/comms.ts';
-import { LINE_LABELS, type PnlResult, cashFlowMonth, computePnl, fmtMoney, fmtPct, fmtRatio, periodLabel, ytd } from '../engine/core.ts';
+import { LINE_LABELS, PNL_LINES, type PnlResult, cashFlowMonth, computePnl, fmtMoney, fmtPct, fmtRatio, periodLabel, ytd } from '../engine/core.ts';
 
 const MONTH = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const longPeriod = (p: string) => `${MONTH[Number(p.slice(5, 7)) - 1]} ${p.slice(0, 4)}`;
@@ -18,18 +18,29 @@ const clip = (lines: string[], n: number) => (lines.length <= n ? lines : [...li
 /** Round axis steps: 1, 2 or 5 times a power of ten, giving about five gridlines. */
 function ticks(lo: number, hi: number) { const span = hi - lo || 1; const raw = span / 5; const mag = 10 ** Math.floor(Math.log10(raw)); const step = [1, 2, 5, 10].map((k) => k * mag).find((x) => x >= raw)!; const a = Math.floor(lo / step) * step, b = Math.ceil(hi / step) * step; const out: number[] = []; for (let v = a; v <= b + step / 2; v += step) out.push(v); return out; }
 
-export interface PacketOptions { today?: string; /** PNG file contents for the firm's logo; the firm name is printed when absent or unreadable. */ logo?: Buffer | null }
+export interface PacketOptions { today?: string; /** PNG file contents for the firm's logo; the firm name is printed when absent or unreadable. */ logo?: Buffer | null; /** PNG for the cover page background (a faded photo with no logo; the firm logo is drawn on top). The cover is still printed, on plain white, when absent or unreadable. */ cover?: Buffer | null }
 export function packetPdf(g: Gathered, preparedBy: string, o: PacketOptions = {}): Buffer {
   const today = o.today ?? new Date().toISOString().slice(0, 10); const P = longPeriod(g.period); const name = g.vars.client_name; const s = g.settings; const cur = g.months[g.idx];
   const basis = g.basis === 'cash' ? 'Cash basis' : g.basis === 'accrual' ? 'Accrual basis' : g.basis === 'mixed' ? 'Mixed cash and accrual basis' : 'Accounting basis not recorded';
   const png = o.logo ? decodePng(o.logo) : null; let title = 'Financial Scorecard'; let logo: { id: number; w: number; h: number } | null = null;
   const f = new Flow(100, (fl) => {
-    if (logo) { const h = 44; fl.pdf.image(logo, fl.left, 30, (h * logo.w) / logo.h, h); } else fl.pdf.text(fl.left, 58, FIRM_NAME, { size: 14, bold: true, color: NAVY });
+    if (logo) { const h = 50; fl.pdf.image(logo, fl.left, 30, (h * logo.w) / logo.h, h); } else fl.pdf.text(fl.left, 58, FIRM_NAME, { size: 14, bold: true, color: NAVY });
     fl.pdf.text(fl.right, 46, name, { size: 17, bold: true, align: 'right', color: NAVY }); fl.pdf.text(fl.right, 61, title, { size: 10.5, align: 'right' });
     fl.pdf.text(fl.right, 73, `Reporting period ${P}  |  Monthly  |  ${basis}  |  Unaudited${g.synthetic ? '  |  SYNTHETIC DEMO DATA' : ''}`, { size: 7.5, align: 'right', gray: 0.4 }); fl.pdf.rule(fl.left, 86, fl.right, 0.25, 0.6);
   }, { w: 792, h: 612, margin: 36, first: false });
-  if (png) logo = f.pdf.addImage(png);
-  const pdf = f.pdf; const L = f.left, R = f.right; f.header(); // first page header, drawn once the logo is registered
+  if (png) logo = f.pdf.addImage(png); const coverPng = o.cover ? decodePng(o.cover) : null; const coverImg = coverPng ? f.pdf.addImage(coverPng) : null;
+  const pdf = f.pdf; const L = f.left, R = f.right; const presenter = preparedBy.trim();
+
+  // ---------- Cover: landscape, no header or footer, not counted in the page numbers ----------
+  { const CB = hex('#1f0935'), CO = hex('#e83e22'); const x0 = 74, maxW = pdf.w - x0 - 56; if (coverImg) pdf.image(coverImg, 0, 0, pdf.w, pdf.h);
+    if (logo) { const lw = 190, lh = (lw * logo.h) / logo.w; pdf.image(logo, 760 - lw, 563 - lh, lw, lh); } else pdf.text(760, 553, FIRM_NAME, { size: 14, bold: true, align: 'right', color: NAVY });
+    const fits = (t: string, sz: number) => textWidth(t, sz, true) <= maxW; let sz = 60; while (sz > 36 && !fits(name, sz)) sz -= 2;
+    let nsz = sz; let lines = [name]; if (!fits(name, sz)) { /* a long name wraps, and shrinks until it fits on two lines; it is never cut off */ nsz = 38; lines = wrap(name, nsz, maxW, true).filter(Boolean); while (lines.length > 2 && nsz > 22) { nsz -= 2; lines = wrap(name, nsz, maxW, true).filter(Boolean); } }
+    lines.forEach((l, i) => pdf.text(x0, 293 - (lines.length - 1 - i) * nsz * 1.15, l, { size: nsz, bold: true, color: CB }));
+    const sub = `Monthly Performance Report | ${P}`; let ssz = 26; while (ssz > 16 && textWidth(sub, ssz) > maxW) ssz -= 1; pdf.text(x0, 293 + 62 - (lines.length - 1) * 0 + (lines.length > 1 ? 4 : 0), sub, { size: ssz, color: CO });
+    pdf.text(x0, 293 + 100 + (lines.length > 1 ? 4 : 0), `Presented by ${presenter || FIRM_NAME}`, { size: 13, bold: true, color: CB });
+    pdf.text(x0, pdf.h - 12, `Unaudited management statements for discussion${g.synthetic ? '  |  SYNTHETIC DEMO DATA: every figure is invented' : ''}`, { size: 7, gray: 0.4 }); }
+  f.newPage(); // the first page after the cover draws its header
 
   // ---------- Page 1: the Overview page ----------
   const cards = g.overview.cards; const tw = (R - L - 30) / 4, th = 60;
@@ -112,6 +123,23 @@ export function packetPdf(g: Gathered, preparedBy: string, o: PacketOptions = {}
       colors: [undefined, undefined, undefined, tone(r.month.favorable), undefined, undefined, tone(r.ytd.favorable), undefined, tone(r.ytd.favorable), undefined] })), 8.5);
     f.para(`Difference is actual less budget. Favorable means the difference adds to profit: more income or less cost than budgeted. The budget was finalized before the year began and is not changed afterward; year to date covers ${b.monthsElapsed} month${b.monthsElapsed === 1 ? '' : 's'}, and budget figures are rounded to the nearest $100.`, { size: 8, gray: 0.4, gap: 6 });
     if (b.drivers.length) { f.heading('Why actual differs from the plan', 10.5); b.drivers.slice(0, 5).forEach((d) => f.bullet(d, 8.5)); } }
+  // Top 10 revenue and expense accounts: ranked bars for the month, and for the year to date when it covers more than the month.
+  { const GR = hex('#2bb673'), GRT = hex('#c0e9d6'), RD = hex('#ff4a1f'), RDT = hex('#ffbcab'); type Row = { name: string; cents: number }; const acc = g.accounts;
+    const sumP = (a: { byMonth: Record<string, number> }, ps: string[]) => ps.reduce((t, p) => t + (a.byMonth[p] ?? 0), 0);
+    // Only real management P&L lines are ranked: workbook subtotals and control rows (mapped to ignore or control_pretax) are never accounts. Revenue is the Sales line. Expenses are every cost line, plus the accounts in "other income (expense)" that net to an expense (that line is signed: income positive).
+    const rank = (kind: 'revenue' | 'expense', ps: string[]): Row[] => (kind === 'revenue' ? (acc.lines.revenue ?? []).map((a) => ({ name: a.name, cents: sumP(a, ps) }))
+      : PNL_LINES.filter((k) => k !== 'revenue').flatMap((k) => (acc.lines[k] ?? []).map((a) => ({ name: a.name, cents: k === 'other_income_expense' ? -sumP(a, ps) : sumP(a, ps) })))).filter((r) => r.cents > 0).sort((a, b) => b.cents - a.cents).slice(0, 10);
+    const ytdPeriods = g.months.map((m) => m.period).filter((p) => p >= g.ytd.from && p <= g.period); const blocks: { label: string; ps: string[] }[] = [{ label: P, ps: [g.period] }];
+    if (ytdPeriods.length > 1) blocks.push({ label: `Year to date, ${periodLabel(ytdPeriods[0])} to ${periodLabel(g.period)}`, ps: ytdPeriods });
+    f.newPage(); f.heading('Top 10 revenue and expense accounts'); const cw = (W - 28) / 2, RH = 16; let by = f.y + 2;
+    for (const blk of blocks) { pdf.text(L, by + 8, blk.label, { size: 10, bold: true }); by += 16;
+      for (const [ci, kind] of (['revenue', 'expense'] as const).entries()) { const x = L + ci * (cw + 28); const rows = rank(kind, blk.ps); const max = rows[0]?.cents ?? 0; const solid = kind === 'revenue' ? GR : RD, tint = kind === 'revenue' ? GRT : RDT;
+        pdf.text(x, by + 10, kind === 'revenue' ? 'Top 10 Revenue Accounts' : 'Top 10 Expense Accounts', { size: 11.5, gray: 0.35 }); let ry = by + 18;
+        if (!rows.length) pdf.text(x + 8, ry + 12, `No ${kind} accounts with activity in this period.`, { size: 8.5, gray: 0.4 });
+        rows.forEach((r, i) => { pdf.box(x, ry, i === 0 ? cw : Math.max(2, (r.cents / max) * cw), RH - 1, { fill: i === 0 ? solid : tint }); const amt = $(r.cents);
+          pdf.text(x + 8, ry + 11.5, fit(r.name, 8.5, cw - 24 - textWidth(amt, 8.5)), { size: 8.5, gray: 0.05 }); pdf.text(x + cw - 8, ry + 11.5, amt, { size: 8.5, align: 'right', gray: 0.05 }); ry += RH; if (i > 0) pdf.rule(x, ry - 0.5, x + cw, 0.5, 0.78); }); }
+      by += 18 + 10 * RH + 14; }
+    wrap('Accounts are ranked by amount for the period, and each bar is sized against the largest account in its list. Revenue accounts are those mapped to Sales. Expense accounts are every cost line: cost of goods sold, labor, facilities, marketing, other operating expenses, depreciation, interest, and any account in other income (expense) that is a net expense. The dashboard opens every line to all of its accounts.', 7.5, W).slice(0, 3).forEach((l, i) => pdf.text(L, by - 2 + i * 9.5, l, { size: 7.5, gray: 0.4 })); }
   // Balance sheet
   const bs = cur.bs; const pb = g.idx > 0 ? g.months[g.idx - 1].bs : null; 
   // Prior year column: the balance sheet at the end of the prior fiscal year (December 31 for a calendar-year business).
@@ -138,7 +166,7 @@ export function packetPdf(g: Gathered, preparedBy: string, o: PacketOptions = {}
     f.para(`Indirect method, built from the change between month-end balance sheets, so ending cash is the cash on the balance sheet. Working capital changes are the movements in receivables, payables, credit cards and other current balances. Pretax profit is as booked, before the owner-pay adjustment and before income tax.${haveYtd ? ` Year to date runs from ${periodLabel(g.ytd.from)}.` : ''}`, { size: 8, gray: 0.4, gap: 8 }); }
   f.heading('Where to look next', 10.5);
   f.para('Your dashboard is kept current with these figures. It has the full scorecard with trends, the 13-week cash forecast, the budget and outlook, and a what-if forecast for testing a decision before you make it.', { size: 9 });
-  f.para(`Questions about anything here go to ${preparedBy} at ${FIRM_NAME}. Prepared ${today}.`, { size: 9 });
-  const n = pdf.pageCount; for (let i = 0; i < n; i++) pdf.onPage(i, () => { pdf.text(L, pdf.h - 22, `${FIRM_NAME}  ·  Management statements for discussion  ·  Unaudited; not prepared for lenders or tax filing${g.synthetic ? '  ·  SYNTHETIC DEMO DATA: every figure is invented' : ''}`, { size: 7, gray: 0.4 }); pdf.text(R, pdf.h - 22, `Page ${i + 1} of ${n}`, { size: 7, align: 'right', gray: 0.4 }); });
+  f.para(`Questions about anything here go to ${presenter ? `${presenter} at ${FIRM_NAME}` : FIRM_NAME}. Prepared ${today}.`, { size: 9 });
+  const n = pdf.pageCount - 1; /* the cover is not numbered */ for (let i = 1; i <= n; i++) pdf.onPage(i, () => { pdf.text(L, pdf.h - 22, `${FIRM_NAME}  ·  Management statements for discussion  ·  Unaudited; not prepared for lenders or tax filing${g.synthetic ? '  ·  SYNTHETIC DEMO DATA: every figure is invented' : ''}`, { size: 7, gray: 0.4 }); pdf.text(R, pdf.h - 22, `Page ${i} of ${n}`, { size: 7, align: 'right', gray: 0.4 }); });
   return pdf.build({ title: `${name} - ${P} financial statements`, author: FIRM_NAME });
 }

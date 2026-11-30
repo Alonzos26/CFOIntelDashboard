@@ -11,3 +11,6 @@ data/
 imports-private/
 *.xlsx
 !tests/fixtures/*.xlsx
+
+# Generated client packets and other output (client financial data; never commit)
+out/

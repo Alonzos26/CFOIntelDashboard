@@ -41,7 +41,8 @@ export function gather(db: Db, tenantId: string, o: CommsOptions) {
   { const bl = headlineFor(db, tenantId, cur.period); if (bl) script.sections[1].say.push(`Against the budget we set for the year: ${bl}`); else script.sections[1].internal.push('No finalized budget exists for this fiscal year, so there is no budget-to-actual line.'); }
   return { ready: true as const, clientName: tenant.name as string, synthetic: !!tenant.is_synthetic, period: cur.period, months, idx, settings: s, month, prior, ytd: y, r12: r, scorecard, commentary, scorecardPublished: !!pub, insights, coreCapital: cc, contacts, actions, notices, vars, highlights: hl, script, recent,
     /** What the client's Overview page shows for this month: figure tiles, top priorities visible to the client, and the monthly trend. */ overview: (() => { const ov = svc.overview(db, tenantId, true, 'monthly'); return { cards: ov.cards, priorities: ov.priorities, trend: ov.trend ?? [] }; })(),
-    /** Budget to actual and outlook, when a budget is finalized for the fiscal year. */ budget: summaryFor(db, tenantId, cur.period), basis: basis.value };
+    /** Budget to actual and outlook, when a budget is finalized for the fiscal year. */ budget: summaryFor(db, tenantId, cur.period), basis: basis.value,
+    /** Account-level amounts by month (approved months only), for the top revenue and expense accounts page. */ accounts: svc.accountDetail(db, tenantId, true) };
 }
 export type Gathered = Extract<ReturnType<typeof gather>, { ready: true }>;
 

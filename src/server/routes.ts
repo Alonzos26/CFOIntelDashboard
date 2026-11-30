@@ -332,8 +332,9 @@ export function registerRoutes(app: App) {
 
   // ---------- cash flow ----------
   // ---------- client communications (firm staff only; client roles have no route into any of this) ----------
-  /** The firm's logo for client packets, read once. A missing or unreadable file just means the firm name is printed instead. */
-  let logoCache: Buffer | null | undefined; const firmLogo = () => { if (logoCache === undefined) { try { logoCache = existsSync(app.cfg.firmLogoPath) ? readFileSync(app.cfg.firmLogoPath) : null; } catch { logoCache = null; } } return logoCache; };
+  /** The packet's logo and cover background, each read once. A missing or unreadable file just means the firm name, or a plain white cover, is printed instead. */
+  const assetCache = new Map<string, Buffer | null>(); const asset = (path: string) => { if (!assetCache.has(path)) { try { assetCache.set(path, existsSync(path) ? readFileSync(path) : null); } catch { assetCache.set(path, null); } } return assetCache.get(path) ?? null; };
+  const packetOpts = () => ({ logo: asset(app.cfg.firmLogoPath), cover: asset(app.cfg.coverBackgroundPath) });
   const commsFor = (c: Ctx, note?: unknown) => comms.gather(db, c.tenantId, { advisorName: c.session.user.name.replace(/\s*\(.*\)\s*$/, ''), publicUrl: app.cfg.publicUrl, personalNote: note === undefined ? '' : str(note, 'Personal note', 2000, false) });
   const readyComms = (c: Ctx, note?: unknown) => { const g = commsFor(c, note); if (!g.ready) throw new HttpError(409, g.reason); return g; };
   app.on('GET', `${T}/comms`, (c) => {
@@ -348,7 +349,7 @@ export function registerRoutes(app: App) {
     db.audit(c.tenantId, c.session.user.id, 'comms.template_saved', 'tenant', c.tenantId); return comms.template(db, c.tenantId);
   }, { perm: 'view_internal' });
   app.on('GET', `${T}/comms/packet.pdf`, (c) => {
-    const g = readyComms(c); const pdf = packetPdf(g, c.session.user.name.replace(/\s*\(.*\)\s*$/, ''), { logo: firmLogo() }); db.audit(c.tenantId, c.session.user.id, 'comms.packet_generated', 'period', g.period);
+    const g = readyComms(c); const pdf = packetPdf(g, c.session.user.name.replace(/\s*\(.*\)\s*$/, ''), packetOpts()); db.audit(c.tenantId, c.session.user.id, 'comms.packet_generated', 'period', g.period);
     c.res.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="${comms.packetName(g)}"`, 'Cache-Control': 'no-store' }); c.res.end(pdf);
   }, { perm: 'view_internal', raw: true });
   for (const [ext, type, render] of [['pptx', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', pptx], ['pdf', 'application/pdf', slidesPdf]] as const)
@@ -357,7 +358,7 @@ export function registerRoutes(app: App) {
   app.on('POST', `${T}/comms/email.eml`, (c) => {
     const g = readyComms(c); const to = (Array.isArray(c.body.to) ? c.body.to : []).slice(0, 10).map((x: unknown) => str(x, 'Recipient', 200)); for (const a of to) if (!/^[^\s@<>,;"]+@[^\s@<>,;"]+\.[^\s@<>,;"]+$/.test(a)) throw new HttpError(400, `"${a}" is not an email address.`);
     const subject = str(c.body.subject, 'Subject', 300), body = str(c.body.body, 'Message', 20000); if (/\{\{\s*[a-z_]+\s*\}\}/.test(subject + body)) throw new HttpError(400, 'The draft still contains an unfilled {{field}}. Fill it in or remove it first.');
-    const eml = comms.emailFile({ to, subject, body, attachment: packetPdf(g, c.session.user.name.replace(/\s*\(.*\)\s*$/, ''), { logo: firmLogo() }), filename: comms.packetName(g) });
+    const eml = comms.emailFile({ to, subject, body, attachment: packetPdf(g, c.session.user.name.replace(/\s*\(.*\)\s*$/, ''), packetOpts()), filename: comms.packetName(g) });
     db.audit(c.tenantId, c.session.user.id, 'comms.email_draft_generated', 'period', g.period, { recipients: to.length });
     c.res.writeHead(200, { 'Content-Type': 'message/rfc822', 'Content-Disposition': `attachment; filename="${comms.packetName(g).replace(/\.pdf$/, '.eml')}"`, 'Cache-Control': 'no-store' }); c.res.end(eml);
   }, { perm: 'view_internal', raw: true });
